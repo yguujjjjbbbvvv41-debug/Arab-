@@ -1,1 +1,1338 @@
-no
+local WindUI = loadstring(game:HttpGet("https://raw.githubusercontent.com/Footagesus/WindUI/main/dist/main.lua"))()
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local LocalPlayer = Players.LocalPlayer
+local Camera = workspace.CurrentCamera
+local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
+
+local controlModule = nil
+pcall(function()
+	local ps = LocalPlayer:WaitForChild("PlayerScripts", 3)
+	local pm = ps and ps:FindFirstChild("PlayerModule")
+	if pm then controlModule = require(pm):GetControls() end
+end)
+
+local FOV = 200
+local AimEnabled = false
+local FOVEnabled = false
+local WallCheck = true
+local AimTarget = "Head"
+local Smoothness = 1
+local AimPrediction = 0.12
+local IgnoredPlayers = {}
+
+local ESPName = false
+local ESPHealthBar = false
+local ESPHighlight = false
+local ESPInventory = false
+local ESPDistance = 1000000
+
+local FlyEnabled = false
+local FlySpeed = 65
+
+local carSky = false
+local carHover = false
+local carPowerEnabled = false
+local carPowerMult = 2.0
+local carSkyHeight = 20.0
+local carMoveSpeed = 24
+local carVerticalSpeed = 6.0
+local carHoverSpeed = 10.0
+
+local carModEnabled = false
+local carModSpeed = 50
+local joyInput = Vector2.zero
+local carMoveState = { up = false, down = false }
+
+local carCurY, carTargetY, carReturning, carReturnY = nil, nil, false, nil
+local lastVehicleModel = nil
+local savedCarParts = {}
+local antiGravHolder = nil
+local antiGravTargetModel = nil
+local vehicleLoopConn = nil
+
+-- ============================================================
+-- JOYSTICK + BOTONES
+-- ============================================================
+local joystickGui = Instance.new("ScreenGui")
+joystickGui.Name = "RickJoystickGUI"
+joystickGui.ResetOnSpawn = false
+joystickGui.IgnoreGuiInset = true
+joystickGui.Enabled = false
+joystickGui.DisplayOrder = 100
+joystickGui.Parent = PlayerGui
+
+local joyBase = Instance.new("Frame")
+joyBase.Size = UDim2.fromOffset(150, 150)
+joyBase.Position = UDim2.new(0, 50, 0.5, -75)
+joyBase.BackgroundColor3 = Color3.fromRGB(25, 25, 25)
+joyBase.BackgroundTransparency = 0.2
+joyBase.Active = true
+joyBase.ZIndex = 50
+joyBase.Parent = joystickGui
+Instance.new("UICorner", joyBase).CornerRadius = UDim.new(1, 0)
+local baseStroke = Instance.new("UIStroke", joyBase)
+baseStroke.Color = Color3.fromRGB(255, 255, 255)
+baseStroke.Thickness = 2
+baseStroke.Transparency = 0.5
+
+local line = Instance.new("Frame")
+line.Size = UDim2.new(0, 2, 1, 0)
+line.Position = UDim2.new(0.5, -1, 0, 0)
+line.Rotation = 45
+line.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+line.BackgroundTransparency = 0.6
+line.BorderSizePixel = 0
+line.Active = false
+line.ZIndex = 51
+line.Parent = joyBase
+
+local dotSize = 55
+local joyDot = Instance.new("Frame")
+joyDot.Size = UDim2.fromOffset(dotSize, dotSize)
+joyDot.Position = UDim2.new(0.5, -dotSize/2, 0.5, -dotSize/2)
+joyDot.BackgroundColor3 = Color3.fromRGB(230, 230, 230)
+joyDot.Active = false
+joyDot.ZIndex = 52
+joyDot.Parent = joyBase
+Instance.new("UICorner", joyDot).CornerRadius = UDim.new(1, 0)
+
+local dotLbl = Instance.new("TextLabel")
+dotLbl.Size = UDim2.new(1, 0, 1, 0)
+dotLbl.BackgroundTransparency = 1
+dotLbl.Text = "●"
+dotLbl.TextColor3 = Color3.fromRGB(0, 0, 0)
+dotLbl.Font = Enum.Font.GothamBold
+dotLbl.TextSize = 20
+dotLbl.Active = false
+dotLbl.ZIndex = 53
+dotLbl.Parent = joyDot
+
+local joyRadius = 75
+local dotRadius = dotSize / 2
+local maxDotDist = joyRadius - dotRadius
+
+local function updateJoyFromPosition(inputPos)
+	local absPos = joyBase.AbsolutePosition
+	local absSize = joyBase.AbsoluteSize
+	local centerX = absPos.X + absSize.X / 2
+	local centerY = absPos.Y + absSize.Y / 2
+	local dx = inputPos.X - centerX
+	local dy = inputPos.Y - centerY
+	local dist = math.sqrt(dx*dx + dy*dy)
+	if dist > maxDotDist then
+		dx = dx / dist * maxDotDist
+		dy = dy / dist * maxDotDist
+	end
+	joyDot.Position = UDim2.new(0.5, dx - dotRadius, 0.5, dy - dotRadius)
+	joyInput = Vector2.new(dx / maxDotDist, -dy / maxDotDist)
+end
+
+local function resetJoy()
+	joyDot.Position = UDim2.new(0.5, -dotRadius, 0.5, -dotRadius)
+	joyInput = Vector2.zero
+end
+
+joyBase.InputBegan:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		updateJoyFromPosition(input.Position)
+		local moveConn, endConn
+		moveConn = UserInputService.InputChanged:Connect(function(changed)
+			if changed.UserInputType == Enum.UserInputType.MouseMovement or changed.UserInputType == Enum.UserInputType.Touch then
+				updateJoyFromPosition(changed.Position)
+			end
+		end)
+		endConn = UserInputService.InputEnded:Connect(function(ended)
+			if ended.UserInputType == input.UserInputType then
+				if moveConn then moveConn:Disconnect() end
+				if endConn then endConn:Disconnect() end
+				resetJoy()
+			end
+		end)
+	end
+end)
+
+local buttonsGui = Instance.new("ScreenGui")
+buttonsGui.Name = "RickButtonsGUI"
+buttonsGui.ResetOnSpawn = false
+buttonsGui.IgnoreGuiInset = true
+buttonsGui.Enabled = false
+buttonsGui.DisplayOrder = 100
+buttonsGui.Parent = PlayerGui
+
+local btnPanel = Instance.new("Frame")
+btnPanel.Size = UDim2.fromOffset(200, 95)
+btnPanel.Position = UDim2.new(1, -220, 0.5, 50)
+btnPanel.BackgroundColor3 = Color3.fromRGB(24, 26, 32)
+btnPanel.BackgroundTransparency = 0.1
+btnPanel.Parent = buttonsGui
+Instance.new("UICorner", btnPanel).CornerRadius = UDim.new(0, 14)
+local panelStroke = Instance.new("UIStroke", btnPanel)
+panelStroke.Color = Color3.fromRGB(80, 120, 200)
+panelStroke.Thickness = 1.5
+panelStroke.Transparency = 0.5
+
+local btnTitle = Instance.new("TextLabel")
+btnTitle.Size = UDim2.new(1, 0, 0, 28)
+btnTitle.BackgroundColor3 = Color3.fromRGB(16, 18, 22)
+btnTitle.Text = "  🚗 Controles"
+btnTitle.TextColor3 = Color3.fromRGB(255, 255, 255)
+btnTitle.Font = Enum.Font.GothamBold
+btnTitle.TextSize = 13
+btnTitle.TextXAlignment = Enum.TextXAlignment.Left
+btnTitle.Active = true
+btnTitle.Parent = btnPanel
+Instance.new("UICorner", btnTitle).CornerRadius = UDim.new(0, 14)
+
+do
+	local dragging, dragInput, dragStart, startPos = false, nil, nil, nil
+	btnTitle.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging = true dragStart = input.Position startPos = btnPanel.Position dragInput = input
+			input.Changed:Connect(function() if input.UserInputState == Enum.UserInputState.End then dragging = false end end)
+		end
+	end)
+	btnTitle.InputChanged:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then dragInput = input end
+	end)
+	UserInputService.InputChanged:Connect(function(input)
+		if dragging and input == dragInput and dragStart and startPos then
+			local delta = input.Position - dragStart
+			btnPanel.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+		end
+	end)
+end
+
+local upBtn = Instance.new("TextButton")
+upBtn.Size = UDim2.fromOffset(85, 45)
+upBtn.Position = UDim2.fromOffset(10, 38)
+upBtn.BackgroundColor3 = Color3.fromRGB(52, 120, 195)
+upBtn.Text = "▲ Subir"
+upBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+upBtn.Font = Enum.Font.GothamBold
+upBtn.TextSize = 13
+upBtn.Parent = btnPanel
+Instance.new("UICorner", upBtn).CornerRadius = UDim.new(0, 8)
+
+local downBtn = Instance.new("TextButton")
+downBtn.Size = UDim2.fromOffset(85, 45)
+downBtn.Position = UDim2.fromOffset(105, 38)
+downBtn.BackgroundColor3 = Color3.fromRGB(185, 115, 35)
+downBtn.Text = "▼ Bajar"
+downBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+downBtn.Font = Enum.Font.GothamBold
+downBtn.TextSize = 13
+downBtn.Parent = btnPanel
+Instance.new("UICorner", downBtn).CornerRadius = UDim.new(0, 8)
+
+local function bindHold(btn, setter, normalColor, activeColor)
+	btn.MouseButton1Down:Connect(function() setter(true) btn.BackgroundColor3 = activeColor end)
+	btn.MouseButton1Up:Connect(function() setter(false) btn.BackgroundColor3 = normalColor end)
+	btn.MouseLeave:Connect(function() setter(false) btn.BackgroundColor3 = normalColor end)
+end
+bindHold(upBtn, function(v) carMoveState.up = v end, Color3.fromRGB(52, 120, 195), Color3.fromRGB(90, 170, 255))
+bindHold(downBtn, function(v) carMoveState.down = v end, Color3.fromRGB(185, 115, 35), Color3.fromRGB(255, 165, 60))
+
+-- ============================================================
+-- FOV
+-- ============================================================
+local FOVGui = Instance.new("ScreenGui")
+FOVGui.Name = "RickFOV"
+FOVGui.ResetOnSpawn = false
+FOVGui.IgnoreGuiInset = true
+FOVGui.Parent = PlayerGui
+
+local FOVCircle = Instance.new("Frame")
+FOVCircle.AnchorPoint = Vector2.new(0.5, 0.5)
+FOVCircle.Position = UDim2.new(0.5, 0, 0.5, 0)
+FOVCircle.Size = UDim2.new(0, FOV, 0, FOV)
+FOVCircle.BackgroundTransparency = 1
+FOVCircle.Visible = false
+FOVCircle.Parent = FOVGui
+Instance.new("UICorner", FOVCircle).CornerRadius = UDim.new(1, 0)
+local FOVStroke = Instance.new("UIStroke", FOVCircle)
+FOVStroke.Color = Color3.fromRGB(255, 255, 255)
+FOVStroke.Thickness = 2
+FOVStroke.Transparency = 0.15
+
+local function updateFOVCircle()
+	FOVCircle.Size = UDim2.new(0, FOV, 0, FOV)
+	FOVCircle.Visible = FOVEnabled
+end
+
+-- ============================================================
+-- ESP ITEM DATABASE
+-- ============================================================
+local ItemColors = {
+	Common = Color3.fromRGB(255, 255, 255), Uncommon = Color3.fromRGB(99, 255, 52),
+	Rare = Color3.fromRGB(51, 170, 255), Epic = Color3.fromRGB(237, 44, 255),
+	Legendary = Color3.fromRGB(255, 150, 0), Omega = Color3.fromRGB(255, 20, 51),
+}
+
+local function getItemKey(tool)
+	local handle = tool:FindFirstChild("Handle")
+	local displayName = tool:GetAttribute("DisplayName") or tool.Name
+	local itemId = tool:GetAttribute("ItemId") or tool:GetAttribute("Id") or tool.Name
+	local rarity = tool:GetAttribute("RarityName") or "Common"
+	if handle then
+		local sm = handle:FindFirstChildOfClass("SpecialMesh")
+		if sm and sm.MeshId ~= "" then return sm.MeshId .. (sm.TextureId or "") .. "_RARITY_" .. rarity end
+		if handle:IsA("MeshPart") and handle.MeshId ~= "" then return handle.MeshId .. (handle.TextureID or "") .. "_RARITY_" .. rarity end
+	end
+	if itemId and itemId ~= "" and itemId ~= tool.Name then return "ITEMID_" .. itemId .. "_RARITY_" .. rarity end
+	return "NAME_" .. displayName .. "_" .. tool.Name .. "_RARITY_" .. rarity
+end
+
+local itemDatabase = {}
+task.defer(function()
+	local folder = ReplicatedStorage:FindFirstChild("Items")
+	if not folder then return end
+	for _, cat in ipairs({ "gun", "melee", "throwable", "consumable", "farming", "misc", "rod", "fish" }) do
+		local f = folder:FindFirstChild(cat)
+		if f then
+			for _, t in ipairs(f:GetChildren()) do
+				if t:IsA("Tool") then
+					local handle = t:FindFirstChild("Handle")
+					local key, displayName, itemId, rarity, imageId
+					displayName = t:GetAttribute("DisplayName") or t.Name
+					itemId = t:GetAttribute("ItemId") or t:GetAttribute("Id") or t.Name
+					rarity = t:GetAttribute("RarityName") or "Common"
+					imageId = t:GetAttribute("ImageId") or "rbxassetid://7072725737"
+					if handle then
+						local sm = handle:FindFirstChildOfClass("SpecialMesh")
+						if sm and sm.MeshId ~= "" then key = sm.MeshId .. (sm.TextureId or "") .. "_RARITY_" .. rarity
+						elseif handle:IsA("MeshPart") and handle.MeshId ~= "" then key = handle.MeshId .. (handle.TextureID or "") .. "_RARITY_" .. rarity end
+					end
+					if not key and itemId ~= "" and itemId ~= t.Name then key = "ITEMID_" .. itemId .. "_RARITY_" .. rarity end
+					if not key then key = "NAME_" .. displayName .. "_" .. t.Name .. "_RARITY_" .. rarity end
+					itemDatabase[key] = { Name = displayName, Rarity = rarity, ImageId = imageId }
+				end
+			end
+		end
+	end
+end)
+
+local function getWeaponInfo(tool)
+	if not tool or not tool:IsA("Tool") then return nil end
+	return itemDatabase[getItemKey(tool)]
+end
+
+local function getPlayerWeaponTools(player)
+	local character = player.Character
+	local backpack = player:FindFirstChildOfClass("Backpack")
+	local tools, seen = {}, {}
+	local function addTools(container)
+		if not container then return end
+		for _, tool in ipairs(container:GetChildren()) do
+			if tool:IsA("Tool") and tool.Name ~= "Fists" and not seen[tool] then
+				seen[tool] = true tools[#tools + 1] = tool
+			end
+		end
+	end
+	addTools(character) addTools(backpack)
+	return tools
+end
+
+local playerMarkers = {}
+
+local function markerAnchor(character)
+	if not character then return nil end
+	return character:FindFirstChild("Head")
+		or character:FindFirstChild("UpperTorso")
+		or character:FindFirstChild("Torso")
+		or character:FindFirstChild("HumanoidRootPart")
+		or character.PrimaryPart
+		or character:FindFirstChildWhichIsA("BasePart", true)
+end
+
+local function unmountMarker(player)
+	local m = playerMarkers[player]
+	if not m then return end
+	if m.Board then m.Board:Destroy() end
+	if m.Highlight then m.Highlight:Destroy() end
+	playerMarkers[player] = nil
+end
+
+local function refreshWeaponIcons(marker, player)
+	if not marker.WeaponIcons then return end
+	if not ESPInventory then
+		marker.WeaponIcons.Visible = false
+		marker.WeaponSignature = ""
+		return
+	end
+	local tools = getPlayerWeaponTools(player)
+	local displayTools = {}
+	for _, tool in ipairs(tools) do
+		local info = getWeaponInfo(tool)
+		local rarity = (info and info.Rarity) or tool:GetAttribute("RarityName") or tool:GetAttribute("Rarity") or "Common"
+		local rn = tostring(rarity):lower()
+		if rn ~= "common" and rn ~= "white" then
+			displayTools[#displayTools + 1] = { Tool = tool, Info = info, Rarity = rarity }
+		end
+	end
+	if #displayTools == 0 then
+		marker.WeaponSignature = ""
+		marker.WeaponIcons.Visible = false
+		for _, child in ipairs(marker.WeaponIcons:GetChildren()) do
+			if not child:IsA("UIListLayout") then child:Destroy() end
+		end
+		return
+	end
+	local sigParts = {}
+	for _, w in ipairs(displayTools) do
+		local imgId = (w.Info and w.Info.ImageId) or w.Tool:GetAttribute("ImageId") or "rbxassetid://7072725737"
+		sigParts[#sigParts + 1] = w.Tool:GetFullName() .. "|" .. tostring(imgId) .. "|" .. tostring(w.Rarity)
+	end
+	local signature = table.concat(sigParts, ";")
+	if signature == marker.WeaponSignature then marker.WeaponIcons.Visible = true return end
+	marker.WeaponSignature = signature
+	for _, child in ipairs(marker.WeaponIcons:GetChildren()) do
+		if not child:IsA("UIListLayout") then child:Destroy() end
+	end
+	local count = 0
+	for _, w in ipairs(displayTools) do
+		local imgId = (w.Info and w.Info.ImageId) or w.Tool:GetAttribute("ImageId") or "rbxassetid://7072725737"
+		if imgId and tostring(imgId) ~= "" then
+			if count >= 3 then break end
+			count += 1
+			local icon = Instance.new("ImageLabel")
+			icon.Name = "WeaponIcon"
+			icon.LayoutOrder = count
+			icon.Size = UDim2.fromOffset(20, 20)
+			local rarityColor = ItemColors[w.Rarity] or Color3.fromRGB(120, 120, 130)
+			icon.BackgroundColor3 = Color3.fromRGB(15, 15, 20)
+			icon.BackgroundTransparency = 0
+			icon.BorderSizePixel = 0
+			icon.Image = tostring(imgId)
+			icon.Parent = marker.WeaponIcons
+			Instance.new("UICorner", icon).CornerRadius = UDim.new(0, 0)
+			local stroke = Instance.new("UIStroke")
+			stroke.Color = rarityColor stroke.Thickness = 2 stroke.Parent = icon
+		end
+	end
+	marker.WeaponIcons.Visible = count > 0
+end
+
+local function mountMarker(player)
+	if player == LocalPlayer or playerMarkers[player] then return end
+	local character = player.Character
+	local anchor = markerAnchor(character)
+	if not character or not anchor then return end
+
+	local board = Instance.new("BillboardGui")
+	board.Name = "RickMarker"
+	board.Adornee = anchor
+	board.Size = UDim2.fromOffset(180, 70)
+	board.StudsOffsetWorldSpace = Vector3.new(0, 1.35, 0)
+	board.AlwaysOnTop = true
+	board.LightInfluence = 0
+	board.MaxDistance = ESPDistance
+	board.Enabled = false
+	board.Parent = PlayerGui
+
+	local panel = Instance.new("Frame")
+	panel.Size = UDim2.new(1, 0, 1, 0)
+	panel.BackgroundTransparency = 1
+	panel.Parent = board
+
+	local nameText = Instance.new("TextLabel")
+	nameText.Position = UDim2.fromOffset(6, 6)
+	nameText.Size = UDim2.new(1, -12, 0, 15)
+	nameText.BackgroundTransparency = 1
+	nameText.TextColor3 = Color3.fromRGB(255, 255, 255)
+	nameText.TextStrokeColor3 = Color3.fromRGB(0, 0, 0)
+	nameText.TextStrokeTransparency = 0.15
+	nameText.Font = Enum.Font.GothamBold
+	nameText.TextSize = 12
+	nameText.Parent = panel
+
+	local healthText = Instance.new("TextLabel")
+	healthText.Position = UDim2.fromOffset(6, 22)
+	healthText.Size = UDim2.new(1, -12, 0, 13)
+	healthText.BackgroundTransparency = 1
+	healthText.TextColor3 = Color3.fromRGB(255, 255, 255)
+	healthText.TextStrokeColor3 = Color3.fromRGB(0, 0, 0)
+	healthText.TextStrokeTransparency = 0.15
+	healthText.Font = Enum.Font.GothamBold
+	healthText.TextSize = 11
+	healthText.Parent = panel
+	healthText.Visible = false
+
+	local weaponIcons = Instance.new("Frame")
+	weaponIcons.Name = "WeaponIcons"
+	weaponIcons.BackgroundTransparency = 1
+	weaponIcons.Position = UDim2.fromOffset(39, 40)
+	weaponIcons.Size = UDim2.fromOffset(102, 22)
+	weaponIcons.ClipsDescendants = true
+	weaponIcons.Visible = false
+	weaponIcons.Parent = panel
+	local layout = Instance.new("UIListLayout")
+	layout.FillDirection = Enum.FillDirection.Horizontal
+	layout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+	layout.VerticalAlignment = Enum.VerticalAlignment.Center
+	layout.SortOrder = Enum.SortOrder.LayoutOrder
+	layout.Padding = UDim.new(0, 3)
+	layout.Parent = weaponIcons
+
+	local outline = Instance.new("Highlight")
+	outline.Adornee = character
+	outline.FillColor = Color3.fromRGB(70, 150, 255)
+	outline.OutlineColor = Color3.fromRGB(255, 255, 255)
+	outline.FillTransparency = 0.6
+	outline.OutlineTransparency = 0
+	outline.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+	outline.Enabled = false
+	outline.Parent = character
+
+	playerMarkers[player] = {
+		Board = board, Character = character,
+		NameText = nameText, HealthText = healthText,
+		WeaponIcons = weaponIcons, WeaponSignature = "",
+		Highlight = outline, LastHealth = nil, DamageFlashUntil = 0,
+	}
+end
+
+local function hideMarker(m)
+	if m.Board then m.Board.Enabled = false end
+	if m.HealthText then m.HealthText.Visible = false end
+	if m.WeaponIcons then m.WeaponIcons.Visible = false end
+	if m.Highlight then m.Highlight.Enabled = false end
+end
+
+local function healthColor(ratio)
+	if ratio > 0.6 then return Color3.fromRGB(60, 255, 120) end
+	if ratio > 0.3 then return Color3.fromRGB(255, 210, 50) end
+	return Color3.fromRGB(255, 70, 70)
+end
+
+RunService.RenderStepped:Connect(function()
+	local showPanel = ESPName or ESPHealthBar or ESPInventory
+	local showAnything = showPanel or ESPHighlight
+	if not showAnything then
+		for _, m in pairs(playerMarkers) do hideMarker(m) end
+		return
+	end
+	for _, player in ipairs(Players:GetPlayers()) do
+		if player ~= LocalPlayer then
+			pcall(function()
+				local character = player.Character
+				local marker = playerMarkers[player]
+				local invalid = marker and (marker.Character ~= character or not marker.Board or not marker.Board.Parent)
+				if invalid then unmountMarker(player) marker = nil end
+				if character and not marker then mountMarker(player) end
+			end)
+		end
+	end
+	for player, marker in pairs(playerMarkers) do
+		pcall(function()
+			local character = player.Character
+			local anchor = markerAnchor(character)
+			local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+			if player.Parent ~= Players or not character or not anchor or (humanoid and humanoid.Health <= 0) then
+				hideMarker(marker) return
+			end
+			local ratio = humanoid and math.clamp(humanoid.Health / math.max(humanoid.MaxHealth, 1), 0, 1) or 1
+			local baseColor = healthColor(ratio)
+			local now = tick()
+			local damageFlash = false
+			if humanoid then
+				if marker.LastHealth and humanoid.Health < marker.LastHealth then
+					marker.DamageFlashUntil = now + 0.5
+				end
+				marker.LastHealth = humanoid.Health
+				damageFlash = now < (marker.DamageFlashUntil or 0)
+			end
+			marker.Board.Adornee = anchor
+			marker.Board.Enabled = showPanel
+			marker.NameText.Visible = ESPName
+			marker.NameText.Text = player.Name
+			marker.NameText.TextColor3 = Color3.fromRGB(255, 255, 255)
+			if ESPHealthBar and humanoid then
+				marker.HealthText.Visible = true
+				marker.HealthText.Text = "HP " .. math.floor(ratio * 100) .. "%"
+				marker.HealthText.TextColor3 = baseColor
+			else
+				marker.HealthText.Visible = false
+			end
+			pcall(function() refreshWeaponIcons(marker, player) end)
+			marker.Highlight.Enabled = ESPHighlight or damageFlash
+			marker.Highlight.FillColor = damageFlash and Color3.fromRGB(255, 35, 35) or Color3.fromRGB(70, 150, 255)
+			marker.Highlight.OutlineColor = Color3.fromRGB(255, 255, 255)
+		end)
+	end
+end)
+
+for _, player in ipairs(Players:GetPlayers()) do
+	if player ~= LocalPlayer then
+		player.CharacterAdded:Connect(function() task.wait(0.5) mountMarker(player) end)
+	end
+end
+Players.PlayerAdded:Connect(function(player)
+	if player ~= LocalPlayer then
+		player.CharacterAdded:Connect(function() task.wait(0.5) mountMarker(player) end)
+	end
+end)
+Players.PlayerRemoving:Connect(function(player) unmountMarker(player) end)
+
+-- ============================================================
+-- AIMBOT
+-- ============================================================
+local function getAimPosition(character)
+	if not character then return nil end
+	if AimTarget == "Head" then
+		local head = character:FindFirstChild("Head")
+		return head and head.Position or nil
+	elseif AimTarget == "Neck" then
+		local neck = character:FindFirstChild("Neck") or character:FindFirstChild("UpperTorso")
+		return neck and neck.Position or nil
+	else
+		local torso = character:FindFirstChild("UpperTorso") or character:FindFirstChild("Torso") or character:FindFirstChild("HumanoidRootPart")
+		return torso and torso.Position or nil
+	end
+end
+
+local function isAlive(player)
+	local character = player.Character
+	if not character then return false end
+	local humanoid = character:FindFirstChildOfClass("Humanoid")
+	return humanoid and humanoid.Health > 0
+end
+
+local function hasLineOfSight(from, to, targetChar)
+	local rayParams = RaycastParams.new()
+	rayParams.FilterDescendantsInstances = { LocalPlayer.Character }
+	rayParams.FilterType = Enum.RaycastFilterType.Exclude
+	local result = workspace:Raycast(from, to - from, rayParams)
+	if not result then return true end
+	if targetChar and result.Instance:IsDescendantOf(targetChar) then return true end
+	return false
+end
+
+local function findClosestTarget()
+	local closest, closestScreenDist = nil, math.huge
+	local cameraPos = Camera.CFrame.Position
+	local center = Vector2.new(Camera.ViewportSize.X / 2, Camera.ViewportSize.Y / 2)
+	for _, player in ipairs(Players:GetPlayers()) do
+		if player ~= LocalPlayer and not IgnoredPlayers[player] and isAlive(player) then
+			local aimPos = getAimPosition(player.Character)
+			if aimPos then
+				local screenPos, onScreen = Camera:WorldToViewportPoint(aimPos)
+				if onScreen and screenPos.Z > 0 then
+					local fovDist = (Vector2.new(screenPos.X, screenPos.Y) - center).Magnitude
+					if fovDist <= FOV / 2 and fovDist < closestScreenDist then
+						if not WallCheck or hasLineOfSight(cameraPos, aimPos, player.Character) then
+							closest = player
+							closestScreenDist = fovDist
+						end
+					end
+				end
+			end
+		end
+	end
+	return closest
+end
+
+RunService:BindToRenderStep("RickAimbot", Enum.RenderPriority.Camera.Value + 1, function(dt)
+	if not AimEnabled then return end
+	local target = findClosestTarget()
+	if not target or not target.Character then return end
+	local aimPos = getAimPosition(target.Character)
+	if not aimPos then return end
+	local hrp = target.Character:FindFirstChild("HumanoidRootPart")
+	local velocity = hrp and hrp.AssemblyLinearVelocity or Vector3.zero
+	local predictedPos = aimPos + velocity * AimPrediction
+	local currentPos = Camera.CFrame.Position
+	local desired = CFrame.lookAt(currentPos, predictedPos)
+	local speed = 20 / math.max(Smoothness, 0.05)
+	local alpha = 1 - math.exp(-speed * dt)
+	Camera.CFrame = Camera.CFrame:Lerp(desired, math.clamp(alpha, 0, 1))
+end)
+
+-- ============================================================
+-- AUTO SHOOT (Fire)
+-- ============================================================
+local AutoShootEnabled = false
+local AutoShootInterval = 2
+
+local function tryFireOnce()
+	if UserInputService:GetFocusedTextBox() then return end
+	local character = LocalPlayer.Character
+	if not character then return end
+	local pGui = LocalPlayer:FindFirstChildOfClass("PlayerGui")
+	local fired = false
+
+	if pGui then
+		for _, v in ipairs(pGui:GetDescendants()) do
+			local txt = nil
+			local target = nil
+			if v:IsA("TextButton") then
+				txt = v.Text
+				target = v
+			elseif v:IsA("ImageButton") then
+				target = v
+				local lbl = v:FindFirstChildWhichIsA("TextLabel", true)
+				if lbl then txt = lbl.Text end
+			elseif v:IsA("TextLabel") and v.Text then
+				if string.find(string.lower(v.Text), "fire", 1, true) then
+					local p = v.Parent
+					if p and (p:IsA("TextButton") or p:IsA("ImageButton")) then
+						target = p
+						txt = v.Text
+					end
+				end
+			end
+			if target and txt and string.find(string.lower(txt), "fire", 1, true) then
+				pcall(function() target.MouseButton1Click:Fire() end)
+				fired = true
+				break
+			end
+		end
+	end
+
+	if not fired then
+		local tool = character:FindFirstChildOfClass("Tool")
+		if tool then
+			pcall(function() tool:Activate() end)
+			fired = true
+		end
+	end
+
+	if not fired and mouse1click then
+		pcall(mouse1click)
+	end
+end
+
+task.spawn(function()
+	local nextFire = 0
+	while true do
+		local dt = task.wait(0.05)
+		if AutoShootEnabled then
+			nextFire -= dt
+			if nextFire <= 0 then
+				nextFire = AutoShootInterval
+				tryFireOnce()
+			end
+		else
+			nextFire = 0
+		end
+	end
+end)
+
+-- ============================================================
+-- FLY
+-- ============================================================
+local FlyConnection, FlyVelocity, FlyGyro = nil, nil, nil
+local FlyOldAutoRotate = true
+
+local function stopFly()
+	FlyEnabled = false
+	if FlyConnection then FlyConnection:Disconnect() FlyConnection = nil end
+	if FlyVelocity then FlyVelocity:Destroy() FlyVelocity = nil end
+	if FlyGyro then FlyGyro:Destroy() FlyGyro = nil end
+	local character = LocalPlayer.Character
+	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+	if humanoid then
+		humanoid.AutoRotate = FlyOldAutoRotate
+		humanoid:ChangeState(Enum.HumanoidStateType.GettingUp)
+	end
+end
+
+local function startFly()
+	local character = LocalPlayer.Character
+	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+	local root = character and character:FindFirstChild("HumanoidRootPart")
+	if not humanoid or not root or humanoid.Health <= 0 then return false end
+	stopFly() FlyEnabled = true
+	FlyOldAutoRotate = humanoid.AutoRotate
+	humanoid.AutoRotate = false
+	humanoid:ChangeState(Enum.HumanoidStateType.Physics)
+	FlyVelocity = Instance.new("BodyVelocity")
+	FlyVelocity.MaxForce = Vector3.new(1e7, 1e7, 1e7)
+	FlyVelocity.P = 35000
+	FlyVelocity.Velocity = Vector3.zero
+	FlyVelocity.Parent = root
+	FlyGyro = Instance.new("BodyGyro")
+	FlyGyro.MaxTorque = Vector3.new(1e7, 1e7, 1e7)
+	FlyGyro.P = 35000
+	FlyGyro.D = 900
+	FlyGyro.CFrame = Camera.CFrame
+	FlyGyro.Parent = root
+	local currentVelocity = Vector3.zero
+	FlyConnection = RunService.Heartbeat:Connect(function(dt)
+		if not FlyEnabled or not FlyVelocity or not FlyGyro or not root.Parent or humanoid.Health <= 0 then
+			stopFly() return
+		end
+		local move = humanoid.MoveDirection
+		local vertical = 0
+		if UserInputService:IsKeyDown(Enum.KeyCode.Space) then vertical += 1 end
+		if UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) or UserInputService:IsKeyDown(Enum.KeyCode.C) then vertical -= 1 end
+		local desired = move * FlySpeed + Vector3.new(0, vertical * FlySpeed, 0)
+		local blend = 1 - math.exp(-8 * math.max(dt, 0))
+		currentVelocity = currentVelocity:Lerp(desired, blend)
+		FlyVelocity.Velocity = currentVelocity
+		FlyGyro.CFrame = Camera.CFrame
+	end)
+	return true
+end
+
+-- ============================================================
+-- VEHICLE HELPERS
+-- ============================================================
+local function getWorldMoveDirection()
+	local moveX, moveZ = 0, 0
+	if not UserInputService:GetFocusedTextBox() then
+		if UserInputService:IsKeyDown(Enum.KeyCode.W) or UserInputService:IsKeyDown(Enum.KeyCode.Up) then moveZ -= 1 end
+		if UserInputService:IsKeyDown(Enum.KeyCode.S) or UserInputService:IsKeyDown(Enum.KeyCode.Down) then moveZ += 1 end
+		if UserInputService:IsKeyDown(Enum.KeyCode.A) or UserInputService:IsKeyDown(Enum.KeyCode.Left) then moveX -= 1 end
+		if UserInputService:IsKeyDown(Enum.KeyCode.D) or UserInputService:IsKeyDown(Enum.KeyCode.Right) then moveX += 1 end
+	end
+	if moveX == 0 and moveZ == 0 and controlModule then
+		local ok, vec = pcall(function() return controlModule:GetMoveVector() end)
+		if ok and typeof(vec) == "Vector3" then
+			moveX = vec.X moveZ = vec.Z
+		end
+	end
+	if math.abs(moveX) < 0.01 and math.abs(moveZ) < 0.01 then return Vector3.zero end
+	local cam = workspace.CurrentCamera
+	if not cam then return Vector3.new(moveX, 0, moveZ).Unit end
+	local look = Vector3.new(cam.CFrame.LookVector.X, 0, cam.CFrame.LookVector.Z)
+	local right = Vector3.new(cam.CFrame.RightVector.X, 0, cam.CFrame.RightVector.Z)
+	look = (look.Magnitude > 0.001) and look.Unit or Vector3.new(0, 0, -1)
+	right = (right.Magnitude > 0.001) and right.Unit or Vector3.new(1, 0, 0)
+	local worldDir = (right * moveX) + (look * -moveZ)
+	return (worldDir.Magnitude > 0.001) and worldDir.Unit or Vector3.zero
+end
+
+local function getVerticalHoverInput()
+	local vert = 0
+	if not UserInputService:GetFocusedTextBox() then
+		if UserInputService:IsKeyDown(Enum.KeyCode.Space) or UserInputService:IsKeyDown(Enum.KeyCode.E) then vert += 1 end
+		if UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) or UserInputService:IsKeyDown(Enum.KeyCode.C) or UserInputService:IsKeyDown(Enum.KeyCode.Q) then vert -= 1 end
+	end
+	return math.clamp(vert, -1, 1)
+end
+
+local function getCurrentVehicle(character)
+	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+	local seat = humanoid and humanoid.SeatPart
+	if seat and seat:IsA("BasePart") then
+		local model = seat:FindFirstAncestorOfClass("Model")
+		if model and model ~= workspace then return model, seat end
+		return seat, seat
+	end
+	return nil, nil
+end
+
+local function sitInNearestVehicle()
+	local character = LocalPlayer.Character
+	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+	local rootPart = character and character:FindFirstChild("HumanoidRootPart")
+	if not (character and humanoid and rootPart) then return false end
+	if humanoid.SeatPart then humanoid.Sit = false task.wait(0.05) end
+	local bestSeat, bestDist = nil, math.huge
+	local fallbackSeat, fallbackDist = nil, math.huge
+	for _, obj in ipairs(workspace:GetDescendants()) do
+		if obj:IsA("VehicleSeat") and not obj.Disabled and obj.Occupant == nil then
+			local dist = (obj.Position - rootPart.Position).Magnitude
+			if dist < bestDist then bestDist = dist bestSeat = obj end
+		elseif obj:IsA("Seat") and not obj.Disabled and obj.Occupant == nil then
+			local parentModel = obj:FindFirstAncestorOfClass("Model")
+			if parentModel and parentModel ~= workspace and not Players:GetPlayerFromCharacter(parentModel) then
+				local lowerName = string.lower(obj.Name .. " " .. parentModel.Name)
+				if string.find(lowerName, "drive") or string.find(lowerName, "car") or string.find(lowerName, "veh") or string.find(lowerName, "seat") then
+					local dist = (obj.Position - rootPart.Position).Magnitude
+					if dist < fallbackDist then fallbackDist = dist fallbackSeat = obj end
+				end
+			end
+		end
+	end
+	local targetSeat = bestSeat or fallbackSeat
+	if targetSeat then
+		targetSeat.Disabled = false
+		targetSeat.CanTouch = true
+		rootPart.CFrame = targetSeat.CFrame + Vector3.new(0, 1.5, 0)
+		rootPart.AssemblyLinearVelocity = Vector3.zero
+		targetSeat:Sit(humanoid)
+		return true
+	end
+	return false
+end
+
+local function getVehicleAnchor(vehicleModel, seat)
+	if not vehicleModel then return nil end
+	if vehicleModel:IsA("BasePart") then return vehicleModel end
+	if vehicleModel.PrimaryPart then return vehicleModel.PrimaryPart end
+	if seat then return seat end
+	for _, obj in ipairs(vehicleModel:GetDescendants()) do
+		if obj:IsA("VehicleSeat") then return obj end
+	end
+	for _, obj in ipairs(vehicleModel:GetDescendants()) do
+		if obj:IsA("BasePart") then return obj end
+	end
+	return nil
+end
+
+-- 🔥 FIX: traslación en espacio MUNDO (antes usaba deltaCF en espacio local del asiento)
+local function translateVehicleWorld(vehicleModel, deltaPos)
+	if not vehicleModel or not vehicleModel.Parent then return end
+	if vehicleModel:IsA("BasePart") then
+		vehicleModel.CFrame = vehicleModel.CFrame + deltaPos
+	else
+		vehicleModel:PivotTo(vehicleModel:GetPivot() + deltaPos)
+	end
+end
+
+local function zeroVehicleVelocity(vehicleModel)
+	if vehicleModel:IsA("BasePart") then
+		vehicleModel.AssemblyLinearVelocity = Vector3.zero
+		vehicleModel.AssemblyAngularVelocity = Vector3.zero
+	else
+		for _, part in ipairs(vehicleModel:GetDescendants()) do
+			if part:IsA("BasePart") then
+				part.AssemblyLinearVelocity = Vector3.zero
+				part.AssemblyAngularVelocity = Vector3.zero
+			end
+		end
+	end
+end
+
+local function clearAntiGravity()
+	if antiGravHolder then antiGravHolder:Destroy() antiGravHolder = nil end
+	antiGravTargetModel = nil
+end
+
+local function updateAntiGravity(vehicleModel, anchorPart, enable)
+	if not enable or not (vehicleModel and anchorPart) then clearAntiGravity() return end
+	if antiGravTargetModel ~= vehicleModel or not antiGravHolder or not antiGravHolder.Parent then
+		clearAntiGravity()
+		antiGravTargetModel = vehicleModel
+		local att = Instance.new("Attachment")
+		att.Name = "SkyHoverAttachment"
+		att.Parent = anchorPart
+		local vf = Instance.new("VectorForce")
+		vf.Name = "SkyAntiGravity"
+		vf.Attachment0 = att
+		vf.RelativeTo = Enum.ActuatorRelativeTo.World
+		vf.ApplyAtCenterOfMass = true
+		vf.Parent = att
+		antiGravHolder = att
+	end
+	local totalMass = 0
+	if vehicleModel:IsA("BasePart") then
+		totalMass = vehicleModel:GetMass()
+	else
+		for _, part in ipairs(vehicleModel:GetDescendants()) do
+			if part:IsA("BasePart") and not part.Massless then totalMass += part:GetMass() end
+		end
+	end
+	local vf = antiGravHolder:FindFirstChildOfClass("VectorForce")
+	if vf then vf.Force = Vector3.new(0, totalMass * workspace.Gravity, 0) end
+end
+
+local function removeDoorsAndMirrors(vehicleModel)
+	if not vehicleModel then return end
+	local keywords = { "door", "puerta", "mirror", "espejo", "window", "ventana" }
+	for _, part in ipairs(vehicleModel:GetDescendants()) do
+		if part:IsA("BasePart") then
+			local lower = string.lower(part.Name)
+			for _, kw in ipairs(keywords) do
+				if string.find(lower, kw, 1, true) then
+					if savedCarParts[part] == nil then
+						savedCarParts[part] = { Transparency = part.Transparency, CanCollide = part.CanCollide }
+					end
+					part.Transparency = 1
+					part.CanCollide = false
+					break
+				end
+			end
+		end
+	end
+end
+
+local function restoreDoorsAndMirrors()
+	for part, data in pairs(savedCarParts) do
+		if part and part.Parent then
+			part.Transparency = data.Transparency
+			part.CanCollide = data.CanCollide
+		end
+	end
+	table.clear(savedCarParts)
+end
+
+local function snapCarUp()
+	local character = LocalPlayer.Character
+	local vehicleModel, seat = getCurrentVehicle(character)
+	if not vehicleModel then vehicleModel = lastVehicleModel end
+	if not vehicleModel or not vehicleModel.Parent then return false end
+	translateVehicleWorld(vehicleModel, Vector3.new(0, carSkyHeight, 0))
+	zeroVehicleVelocity(vehicleModel)
+	carCurY = nil
+	return true
+end
+
+local function ensureVehicleLoop()
+	if vehicleLoopConn then return end
+	vehicleLoopConn = RunService.PreSimulation:Connect(function(dt)
+		dt = math.min(dt, 0.05)
+		local character = LocalPlayer.Character
+		local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+		local rootPart = character and character:FindFirstChild("HumanoidRootPart")
+		if not (character and humanoid and rootPart) then return end
+
+		local satVehicle, seat = getCurrentVehicle(character)
+		if satVehicle then lastVehicleModel = satVehicle end
+
+		local vehicleModel = satVehicle or ((carSky or carHover or carModEnabled) and lastVehicleModel or nil)
+		if vehicleModel and not vehicleModel.Parent then
+			vehicleModel = nil lastVehicleModel = nil
+		end
+		local carAnchor = getVehicleAnchor(vehicleModel, seat)
+
+		local anyCarActive = carSky or carHover or carModEnabled
+		if not anyCarActive then
+			clearAntiGravity()
+			restoreDoorsAndMirrors()
+			if vehicleLoopConn then vehicleLoopConn:Disconnect() vehicleLoopConn = nil end
+			return
+		end
+
+		if vehicleModel and carAnchor then
+			if carModEnabled then
+				removeDoorsAndMirrors(vehicleModel)
+				updateAntiGravity(vehicleModel, carAnchor, true)
+
+				local cam = workspace.CurrentCamera
+				local look = Vector3.new(cam.CFrame.LookVector.X, 0, cam.CFrame.LookVector.Z)
+				local right = Vector3.new(cam.CFrame.RightVector.X, 0, cam.CFrame.RightVector.Z)
+				look = (look.Magnitude > 0.001) and look.Unit or Vector3.new(0, 0, -1)
+				right = (right.Magnitude > 0.001) and right.Unit or Vector3.new(1, 0, 0)
+
+				local magnitude = math.min(joyInput.Magnitude, 1)
+				local moveDir = (right * joyInput.X + look * joyInput.Y)
+				if moveDir.Magnitude > 0.01 then
+					moveDir = moveDir.Unit * magnitude
+				else
+					moveDir = Vector3.zero
+				end
+
+				local vertDir = 0
+				if carMoveState.up then vertDir += 1 end
+				if carMoveState.down then vertDir -= 1 end
+				if not UserInputService:GetFocusedTextBox() then
+					if UserInputService:IsKeyDown(Enum.KeyCode.Space) then vertDir += 1 end
+					if UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) or UserInputService:IsKeyDown(Enum.KeyCode.C) then vertDir -= 1 end
+				end
+
+				-- 🔥 Movimiento en dirección del joystick (espacio mundo, no local)
+				local deltaPos = moveDir * (carModSpeed * dt) + Vector3.new(0, vertDir * carModSpeed * dt, 0)
+				translateVehicleWorld(vehicleModel, deltaPos)
+				zeroVehicleVelocity(vehicleModel)
+
+				if satVehicle then
+					rootPart.AssemblyLinearVelocity = Vector3.zero
+					rootPart.AssemblyAngularVelocity = Vector3.zero
+				end
+			end
+
+			if carSky or carHover then
+				removeDoorsAndMirrors(vehicleModel)
+				updateAntiGravity(vehicleModel, carAnchor, true)
+
+				local dir = getWorldMoveDirection()
+				local vertInput = getVerticalHoverInput()
+				local effSpeed = carMoveSpeed
+				local curPos = carAnchor.Position
+				local moveStep = satVehicle and (dir * (effSpeed * dt)) or Vector3.zero
+				local nextX = curPos.X + moveStep.X
+				local nextZ = curPos.Z + moveStep.Z
+
+				if carCurY == nil then carCurY = curPos.Y end
+				local powerMult = carPowerEnabled and carPowerMult or 1.0
+
+				if carHover then
+					carCurY = carCurY + (satVehicle and (vertInput * carHoverSpeed * powerMult * dt) or 0)
+				else
+					local goalY = carTargetY
+					if goalY == nil then goalY = carCurY end
+					local vSpeed = carVerticalSpeed * powerMult
+					if carCurY > goalY then
+						carCurY = math.max(goalY, carCurY - (vSpeed * dt))
+					elseif carCurY < goalY then
+						carCurY = math.min(goalY, carCurY + (vSpeed * dt))
+					end
+				end
+
+				local deltaPos = Vector3.new(nextX - curPos.X, carCurY - curPos.Y, nextZ - curPos.Z)
+				translateVehicleWorld(vehicleModel, deltaPos)
+				zeroVehicleVelocity(vehicleModel)
+
+				if satVehicle then
+					rootPart.AssemblyLinearVelocity = Vector3.zero
+					rootPart.AssemblyAngularVelocity = Vector3.zero
+				end
+			end
+		else
+			clearAntiGravity()
+			restoreDoorsAndMirrors()
+		end
+	end)
+end
+
+task.spawn(function()
+	while task.wait(0.1) do
+		if carModEnabled then
+			local vehicle = getCurrentVehicle(LocalPlayer.Character)
+			local inCar = vehicle ~= nil
+			if joystickGui.Enabled ~= inCar then
+				joystickGui.Enabled = inCar
+				buttonsGui.Enabled = inCar
+				if not inCar then
+					resetJoy()
+					carMoveState.up = false
+					carMoveState.down = false
+				end
+			end
+		else
+			if joystickGui.Enabled then
+				joystickGui.Enabled = false
+				buttonsGui.Enabled = false
+			end
+		end
+	end
+end)
+
+-- ============================================================
+-- WINDUI
+-- ============================================================
+local Window = WindUI:CreateWindow({
+	Title = "rick and arab spin",
+	Icon = "flame",
+	Author = "by rick & arab",
+	Folder = "RickAndArabSpin",
+	Size = UDim2.fromOffset(540, 420),
+	Transparent = true,
+	Theme = "Dark",
+	SideBarWidth = 140,
+	HasOutline = true,
+})
+
+local AimTab = Window:Tab({ Title = "Aimbot", Icon = "crosshair" })
+AimTab:Toggle({
+	Title = "Aimbot",
+	Description = "Apunta solo al ver un enemigo en el FOV",
+	Default = false,
+	Callback = function(v) AimEnabled = v end,
+})
+AimTab:Toggle({
+	Title = "Mostrar circulo FOV",
+	Description = "Dibuja el circulo de apuntado en pantalla",
+	Default = false,
+	Callback = function(v) FOVEnabled = v updateFOVCircle() end,
+})
+AimTab:Toggle({
+	Title = "Chequeo de paredes",
+	Description = "Solo apunta si el enemigo es visible",
+	Default = true,
+	Callback = function(v) WallCheck = v end,
+})
+AimTab:Dropdown({
+	Title = "Parte del cuerpo",
+	Values = { "Cabeza", "Cuello", "Cuerpo" },
+	Value = "Cabeza",
+	Callback = function(v)
+		if v == "Cabeza" then AimTarget = "Head"
+		elseif v == "Cuerpo" then AimTarget = "Body"
+		elseif v == "Cuello" then AimTarget = "Neck" end
+	end,
+})
+AimTab:Slider({
+	Title = "Tamaño del FOV",
+	Value = { Min = 20, Max = 500, Default = FOV },
+	Step = 10,
+	Callback = function(v) FOV = v updateFOVCircle() end,
+})
+-- 🔥 NUEVO: suavidad 0–7
+AimTab:Slider({
+	Title = "Suavidad del aim",
+	Description = "7 = muy suave | 0 = instantáneo",
+	Value = { Min = 0, Max = 7, Default = 1 },
+	Step = 1,
+	Callback = function(v) Smoothness = v end,
+})
+-- 🔥 NUEVO: auto shoot
+AimTab:Toggle({
+	Title = "Auto Shoot (Fire)",
+	Description = "Cada 2s dispara: busca botón 'Fire' o activa el arma",
+	Default = false,
+	Callback = function(v) AutoShootEnabled = v end,
+})
+
+local MoveTab = Window:Tab({ Title = "Movement", Icon = "move" })
+MoveTab:Toggle({
+	Title = "Volar",
+	Description = "WASD para moverte, Espacio subir, Ctrl bajar",
+	Default = false,
+	Callback = function(v)
+		if v then
+			if not startFly() then stopFly() end
+		else
+			stopFly()
+		end
+	end,
+})
+MoveTab:Slider({
+	Title = "Velocidad de vuelo",
+	Value = { Min = 20, Max = 150, Default = 65 },
+	Step = 5,
+	Callback = function(v) FlySpeed = v end,
+})
+LocalPlayer.CharacterAdded:Connect(function()
+	if FlyEnabled then task.wait(0.5) if not startFly() then stopFly() end end
+end)
+
+local EspTab = Window:Tab({ Title = "ESP", Icon = "eye" })
+EspTab:Toggle({
+	Title = "Nombre",
+	Description = "Muestra el nombre del jugador",
+	Default = false,
+	Callback = function(v) ESPName = v end,
+})
+EspTab:Toggle({
+	Title = "Barra de vida",
+	Description = "Muestra el HP en porcentaje",
+	Default = false,
+	Callback = function(v) ESPHealthBar = v end,
+})
+EspTab:Toggle({
+	Title = "Contorno",
+	Description = "Resalta a los jugadores a traves de paredes",
+	Default = false,
+	Callback = function(v) ESPHighlight = v end,
+})
+EspTab:Toggle({
+	Title = "Iconos de armas",
+	Description = "Muestra iconos de armas raras que lleva",
+	Default = false,
+	Callback = function(v) ESPInventory = v end,
+})
+
+local VehTab = Window:Tab({ Title = "Vehicle", Icon = "car" })
+VehTab:Button({
+	Title = "Subir al coche mas cercano",
+	Description = "Te sientas en el asiento mas cercano",
+	Callback = function()
+		if sitInNearestVehicle() then
+			WindUI:Notify({ Title = "Vehicle", Content = "Subido al coche", Duration = 2 })
+		else
+			WindUI:Notify({ Title = "Vehicle", Content = "No se encontro coche", Duration = 2 })
+		end
+	end,
+})
+VehTab:Button({
+	Title = "Snap Car Up",
+	Description = "Sube el coche instantaneamente",
+	Callback = function()
+		if snapCarUp() then
+			WindUI:Notify({ Title = "Vehicle", Content = "Coche elevado", Duration = 2 })
+		else
+			WindUI:Notify({ Title = "Vehicle", Content = "Sin coche", Duration = 2 })
+		end
+	end,
+})
+VehTab:Toggle({
+	Title = "Mod Car",
+	Description = "Muestra los controles al subir al coche",
+	Default = false,
+	Callback = function(v)
+		carModEnabled = v
+		if v then
+			local vehicle = getCurrentVehicle(LocalPlayer.Character)
+			if vehicle then lastVehicleModel = vehicle end
+			ensureVehicleLoop()
+			WindUI:Notify({ Title = "Mod Car", Content = "Activado (Sube al coche)", Duration = 2 })
+		else
+			joystickGui.Enabled = false
+			buttonsGui.Enabled = false
+			carMoveState.up = false carMoveState.down = false
+			resetJoy()
+			restoreDoorsAndMirrors()
+		end
+	end,
+})
+VehTab:Slider({
+	Title = "Velocidad Mod Car",
+	Value = { Min = 5, Max = 200, Default = 50 },
+	Step = 5,
+	Callback = function(v) carModSpeed = v end,
+})
+VehTab:Toggle({
+	Title = "Car Sky",
+	Description = "El coche sube suavemente a la altura configurada",
+	Default = false,
+	Callback = function(v)
+		carSky = v
+		if v then
+			local _, seat = getCurrentVehicle(LocalPlayer.Character)
+			local anchor = getVehicleAnchor(lastVehicleModel, seat)
+			if anchor then carTargetY = anchor.Position.Y + carSkyHeight else carTargetY = nil end
+			carCurY = nil
+			ensureVehicleLoop()
+		end
+	end,
+})
+VehTab:Toggle({
+	Title = "Car Hover",
+	Description = "Espacio subir, Ctrl bajar con el coche",
+	Default = false,
+	Callback = function(v) carHover = v if v then ensureVehicleLoop() end end,
+})
+VehTab:Toggle({
+	Title = "Car Power",
+	Description = "Aumenta la velocidad de ascenso/descenso del coche",
+	Default = false,
+	Callback = function(v)
+		carPowerEnabled = v
+		if v then ensureVehicleLoop() end
+	end,
+})
+VehTab:Slider({
+	Title = "Altura Car Sky",
+	Value = { Min = 5, Max = 100, Default = 20 },
+	Step = 5,
+	Callback = function(v) carSkyHeight = v end,
+})
+VehTab:Slider({
+	Title = "Multiplicador Car Power",
+	Value = { Min = 10, Max = 100, Default = 20 },
+	Step = 5,
+	Callback = function(v) carPowerMult = v / 10 end,
+})
+VehTab:Slider({
+	Title = "Velocidad vertical",
+	Value = { Min = 2, Max = 30, Default = 6 },
+	Step = 1,
+	Callback = function(v) carVerticalSpeed = v end,
+})
+VehTab:Slider({
+	Title = "Velocidad hover",
+	Value = { Min = 2, Max = 40, Default = 10 },
+	Step = 1,
+	Callback = function(v) carHoverSpeed = v end,
+})
+VehTab:Slider({
+	Title = "Velocidad horizontal",
+	Value = { Min = 10, Max = 80, Default = 24 },
+	Step = 4,
+	Callback = function(v) carMoveSpeed = v end,
+})
+
+WindUI:Notify({
+	Title = "RICK AND ARAB SPIN",
+	Content = "Menu cargado correctamente",
+	Duration = 5,
+})
+print("[RICK AND ARAB SPIN] Cargado (Farm eliminado, Car Mod corregido, Suavidad 0-7, Auto Shoot).")
